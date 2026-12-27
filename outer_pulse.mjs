@@ -102,6 +102,9 @@ async function fetchLobsters(query, limit) {
     }));
 }
 
+const GH_CACHE = new Map();
+const GH_CACHE_TTL_MS = 5 * 60 * 1000;
+
 export default function outerPulseExtension(pi) {
   pi.registerTool({
     name: "outer_pulse_scan",
@@ -212,9 +215,43 @@ export default function outerPulseExtension(pi) {
       const days = Math.min(90, Math.max(1, Number(params?.days || 30)));
       const limit = Math.min(20, Math.max(1, Number(params?.limit || 10)));
       const sinceDate = new Date(Date.now() - days * 86400 * 1000).toISOString().slice(0, 10);
+      const cacheKey = `${topic.toLowerCase()}|${sinceDate}|${limit}`;
+      const cached = GH_CACHE.get(cacheKey);
+      if (cached && Date.now() - cached.ts < GH_CACHE_TTL_MS) {
+        return {
+          content: [{ type: "text", text: JSON.stringify({ ...cached.payload, cached: true }, null, 2) }],
+          details: { count: cached.payload.count, topic, cached: true },
+        };
+      }
       const q = `${topic} created:>=${sinceDate}`;
       const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=stars&order=desc&per_page=${limit}`;
-      const data = await fetchJson(url, 8000);
+      let data;
+      try {
+        data = await fetchJson(url, 8000);
+      } catch (err) {
+        const msg = String(err?.message || err);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  ok: false,
+                  topic,
+                  since: sinceDate,
+                  error: msg.includes("403")
+                    ? "GitHub unauthenticated Search API rate limit (HTTP 403); retry in 60s or use outer_pulse_scan."
+                    : msg,
+                  repos: [],
+                },
+                null,
+                2
+              ),
+            },
+          ],
+          details: { count: 0, topic, error: msg },
+        };
+      }
       const repos = (data.items || []).map((r) => {
         const ageDays = Math.max(1, (Date.now() - Date.parse(r.created_at)) / 86400000);
         return {
@@ -229,15 +266,13 @@ export default function outerPulseExtension(pi) {
           topics: (r.topics || []).slice(0, 6),
         };
       });
+      const payload = { ok: true, topic, since: sinceDate, count: repos.length, repos };
+      GH_CACHE.set(cacheKey, { ts: Date.now(), payload });
       return {
         content: [
           {
             type: "text",
-            text: JSON.stringify(
-              { ok: true, topic, since: sinceDate, count: repos.length, repos },
-              null,
-              2
-            ),
+            text: JSON.stringify(payload, null, 2),
           },
         ],
         details: { count: repos.length, topic },
