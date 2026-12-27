@@ -179,4 +179,69 @@ export default function outerPulseExtension(pi) {
       };
     },
   });
+
+  pi.registerTool({
+    name: "outer_pulse_github_velocity",
+    label: "Outer Pulse GitHub Velocity",
+    description:
+      "Track fast-rising newly created GitHub repos (stars/day velocity) for any topic (e.g. 'mcp', 'ai-agent', 'llm') via GitHub's free public Search API ($0.00/call).",
+    parameters: {
+      type: "object",
+      properties: {
+        topic: {
+          type: "string",
+          description: "Topic or keyword (default: 'ai agent').",
+        },
+        days: {
+          type: "integer",
+          minimum: 1,
+          maximum: 90,
+          description: "Lookback window in days for repo creation date (default: 30).",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 20,
+          description: "Max repos to return (default: 10).",
+        },
+      },
+      required: [],
+    },
+    async execute(_toolCallId, params) {
+      const topic = (params?.topic || "ai agent").trim();
+      const days = Math.min(90, Math.max(1, Number(params?.days || 30)));
+      const limit = Math.min(20, Math.max(1, Number(params?.limit || 10)));
+      const sinceDate = new Date(Date.now() - days * 86400 * 1000).toISOString().slice(0, 10);
+      const q = `${topic} created:>=${sinceDate}`;
+      const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=stars&order=desc&per_page=${limit}`;
+      const data = await fetchJson(url, 8000);
+      const repos = (data.items || []).map((r) => {
+        const ageDays = Math.max(1, (Date.now() - Date.parse(r.created_at)) / 86400000);
+        return {
+          full_name: r.full_name,
+          url: r.html_url,
+          description: (r.description || "").slice(0, 180),
+          language: r.language || null,
+          stars: Number(r.stargazers_count || 0),
+          forks: Number(r.forks_count || 0),
+          stars_per_day: Number((Number(r.stargazers_count || 0) / ageDays).toFixed(1)),
+          created_at: r.created_at,
+          topics: (r.topics || []).slice(0, 6),
+        };
+      });
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              { ok: true, topic, since: sinceDate, count: repos.length, repos },
+              null,
+              2
+            ),
+          },
+        ],
+        details: { count: repos.length, topic },
+      };
+    },
+  });
 }
